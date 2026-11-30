@@ -1242,6 +1242,606 @@ Setiap koneksi tercatat dari `192.234.4.74` (Lilith), dan listener langsung siap
 
 ![Log nc di Tokyo3-Core](images/soal_8/tokyo3-core.png)
 
+## Soal 9
+
+**Jalur belakang diutak-atik:** tengah malam masuk laporan bahwa ada yang mengutak-atik jalur belakang di sekitar Shigeru. Lilith tidak mendapat jawaban dari Armisael, padahal Armisael masih bisa ping gateway-nya sendiri. Jalankan `break_routing.sh` di Shigeru. Buktikan Lilith bisa ping Armisael kembali setelah perbaikan.
+
+### Jawaban dan Penjelasan
+
+#### 1. Identifikasi Masalah
+
+Setelah `break_routing.sh` dijalankan di Shigeru, Lilith tidak dapat melakukan ping ke Armisael. Namun, Armisael masih dapat mengakses gateway-nya sendiri. Karena koneksi lokal masih berjalan, pemeriksaan difokuskan pada routing antar-subnet di Shigeru.
+
+```bash
+ip route
+ip rule show
+ip route show table 100
+sysctl net.ipv4.ip_forward
+```
+
+Dari pemeriksaan tersebut, ditemukan:
+
+* Default route perlu dikembalikan ke Gendou (`192.234.4.165`).
+* Rute `blackhole` menuju subnet Lilith (`192.234.4.72/29`) membuang paket.
+* IP forwarding perlu diaktifkan kembali.
+* Policy routing prioritas 90 mengarahkan paket dari `eth1` ke tabel 100 yang berisi `unreachable default`.
+
+#### 2. Konfigurasi Perbaikan pada Shigeru
+
+Perbaikan dilakukan dengan mengembalikan default route menuju Gendou, menghapus blackhole route, mengaktifkan IP forwarding, dan menghapus policy routing yang bermasalah.
+
+```bash
+#!/bin/sh
+
+ip route replace default via 192.234.4.165 dev eth0
+ip route del blackhole 192.234.4.72/29 2>/dev/null || true
+sysctl -w net.ipv4.ip_forward=1
+ip rule del pref 90 iif eth1 table 100 2>/dev/null || true
+ip route del unreachable default table 100 2>/dev/null || true
+```
+
+Penjelasan konfigurasi:
+
+* `ip route replace default` mengembalikan jalur default menuju Gendou melalui `eth0`.
+* `ip route del blackhole` menghapus rute yang membuang paket menuju Switch-Dogma.
+* `sysctl -w net.ipv4.ip_forward=1` memastikan Shigeru dapat meneruskan paket antar-interface.
+* `ip rule del` menghapus aturan policy routing prioritas 90 agar paket dari `eth1` kembali mengikuti aturan routing normal.
+* `ip route del unreachable default table 100` menghapus rute unreachable pada tabel 100.
+
+Script disimpan di Shigeru sebagai `/root/soal_9.sh`. Lokasi script untuk repository adalah `perquest-scripts/soal_9/shigeru.sh`.
+
+### Verifikasi
+
+#### 1. Verifikasi Routing pada Shigeru
+
+**Shigeru**
+
+```bash
+ip route
+ip rule show
+sysctl net.ipv4.ip_forward
+```
+
+#### 2. Pengujian Ping Lilith ke Armisael
+
+**Lilith**
+
+```bash
+ping -c 4 192.234.4.83
+```
+
+---
+
+## Soal 10
+
+**Para pilot terkunci di dalam:** paginya giliran para pilot mengeluh. Unit-01, Unit-02, dan Unit-00 di Cage tidak bisa ping 8.8.8.8. Padahal Spy di Intel baik-baik saja, dan ping dari Cage ke Lilith normal. Jalankan `break_nat.sh` di Misato dan di Gendo. Filenya sama, dijalankan di masing-masing node. Jelaskan kenapa Cage terdampak tapi Intel tidak. Buktikan Unit-01 bisa ping 8.8.8.8, dan sebutkan di router mana alamat sumber diterjemahkan.
+
+### Jawaban dan Penjelasan
+
+#### 1. Identifikasi Masalah
+
+Setelah `break_nat.sh` dijalankan pada Misato dan Gendou, Pilot di Cage tidak dapat mengakses internet, sedangkan Spy di Intel dan koneksi Cage ke Lilith tetap normal sesuai gejala sabotase. Pemeriksaan difokuskan pada tabel NAT kedua router.
+
+```bash
+iptables -t nat -S
+iptables -t nat -L POSTROUTING -n -v --line-numbers
+```
+
+Ditemukan dua rule yang bermasalah:
+
+* Misato: SNAT mengubah IP sumber Cage menjadi `172.31.99.1`, sehingga tidak cocok dengan MASQUERADE Gendou.
+* Gendou: rule `RETURN` untuk subnet Cage (`192.234.4.64/29`) menghentikan pemrosesan sebelum MASQUERADE.
+
+Intel tidak terdampak karena berasal dari subnet lain. Trafik Cage ke Lilith tidak terkena SNAT karena tujuannya masih berada di jaringan internal.
+
+#### 2. Perbaikan Konfigurasi pada Misato
+
+Rule SNAT yang tidak sesuai dihapus agar paket dari Cage kembali membawa alamat sumber aslinya saat diteruskan ke Gendou.
+
+```bash
+#!/bin/sh
+
+iptables -t nat -D POSTROUTING \
+-s 192.234.4.64/29 \
+! -d 192.234.0.0/16 \
+-o eth0 -j SNAT \
+--to-source 172.31.99.1 2>/dev/null || true
+```
+
+Script lengkap: [`perquest-scripts/soal_10/misato.sh`](perquest-scripts/soal_10/misato.sh).
+
+#### 3. Perbaikan Konfigurasi pada Gendou
+
+Rule `RETURN` yang menghalangi NAT dihapus. Rule MASQUERADE untuk prefix internal dipastikan tersedia pada interface `eth0`, yaitu interface yang menghadap NAT1.
+
+```bash
+#!/bin/sh
+
+iptables -t nat -D POSTROUTING \
+-s 192.234.4.64/29 \
+-o eth0 -j RETURN 2>/dev/null || true
+
+iptables -t nat -C POSTROUTING \
+-s 192.234.0.0/16 \
+-o eth0 -j MASQUERADE 2>/dev/null || \
+iptables -t nat -A POSTROUTING \
+-s 192.234.0.0/16 \
+-o eth0 -j MASQUERADE
+```
+
+Script lengkap: [`perquest-scripts/soal_10/gendo.sh`](perquest-scripts/soal_10/gendo.sh).
+
+Dengan konfigurasi ini, translasi alamat sumber paket dari jaringan internal ke internet dilakukan di **Gendou**, bukan Misato. MASQUERADE menyesuaikan alamat sumber dengan alamat interface keluar Gendou sehingga tidak perlu mengganti rule ketika alamat DHCP NAT1 berubah. Paket antar-LAN tidak terkena rule karena tidak keluar melalui `eth0` Gendou.
+
+Kedua script disimpan sebagai `/root/soal_10.sh` pada node masing-masing.
+
+### Verifikasi
+
+#### 1. Verifikasi NAT pada Misato dan Gendou
+
+**Misato**
+
+```bash
+iptables -t nat -S
+```
+
+**Gendou**
+
+```bash
+iptables -t nat -S
+iptables -t nat -L POSTROUTING -n -v
+```
+
+#### 2. Pengujian Ping Unit-01 ke Internet
+
+**Unit-01**
+
+```bash
+ping -c 4 8.8.8.8
+```
+
+---
+
+## Soal 11
+
+**Casper harus jadi hantu:** Casper adalah MAGI paling rahasia. Kalau SEELE tahu ia masih hidup, mereka tahu ke mana harus menyerang. Tidak ada perangkat lain yang boleh mem-ping Casper, termasuk yang satu switch. Casper sendiri tetap boleh mem-ping siapa saja. Layanan TCP 5000 Casper tetap hidup. Buktikan ping ke Casper dari Balthasar dan Lilith gagal, sedangkan ping dari Casper ke keduanya berhasil.
+
+### Jawaban dan Penjelasan
+
+#### 1. Konfigurasi ICMP Filtering pada Magi-Casper
+
+Magi-Casper (`192.234.4.58`) berada pada Switch-Terminal bersama Magi-Balthasar (`192.234.4.59`). Lilith (`192.234.4.74`) berada pada Switch-Dogma. Karena pembatasan juga berlaku untuk perangkat dalam satu switch, firewall dipasang langsung pada Casper melalui chain INPUT, bukan pada router.
+
+Ping menggunakan paket ICMP echo-request dan echo-reply. Untuk menolak ping yang ditujukan ke Casper tanpa mengganggu ping yang dikirim Casper sendiri, hanya paket echo-request yang masuk yang diblokir.
+
+```bash
+#!/bin/sh
+
+iptables -C INPUT -p icmp \
+--icmp-type echo-request -j DROP 2>/dev/null || \
+iptables -I INPUT 1 -p icmp \
+--icmp-type echo-request -j DROP
+```
+
+Script lengkap: [`perquest-scripts/soal_11/magi-casper.sh`](perquest-scripts/soal_11/magi-casper.sh).
+
+Rule ditempatkan pada awal chain INPUT menggunakan `-I INPUT 1`. Pemeriksaan `iptables -C` digunakan agar rule tidak ditambahkan lagi jika sudah tersedia. Paket echo-reply dan paket TCP tidak cocok dengan rule tersebut, sehingga balasan ping dan layanan TCP 5000 tetap dapat berjalan.
+
+Script disimpan sebagai `/root/soal_11.sh`. Listener TCP 5000 yang dibuat pada soal 7 tetap diperlukan. Saat pengujian, listener diaktifkan kembali karena koneksi sebelumnya sempat ditolak oleh layanan yang belum aktif.
+
+### Verifikasi
+
+#### 1. Verifikasi Firewall dan Listener Casper
+
+**Magi-Casper**
+
+```bash
+iptables -S
+ss -lntp
+```
+
+#### 2. Pengujian Ping ke Magi-Casper
+
+**Magi-Balthasar dan Lilith**
+
+```bash
+ping -c 4 192.234.4.58
+```
+
+#### 3. Pengujian Ping dari Magi-Casper
+
+**Magi-Casper**
+
+```bash
+ping -c 4 192.234.4.59
+ping -c 4 192.234.4.74
+```
+
+#### 4. Pengujian TCP Port 5000
+
+**Lilith**
+
+```bash
+timeout 5 nc -zv -w 3 192.234.4.58 5000
+echo $?
+```
+
+---
+
+## Soal 12
+
+**Teknisi yang kelewat semangat:** seorang teknisi menjalankan script hardening di Casper lalu pulang tanpa mengecek. Paginya Casper tidak bisa ping 8.8.8.8 dan tidak bisa apt-get update. Unit-00 juga tidak bisa menyambung ke TCP 5000 Casper. Ping ke Casper tetap ditolak, dan itu memang benar. Jalankan `break_fw.sh` di Magi-Casper, lalu perbaiki tanpa membatalkan tujuan hardening. Casper tetap menolak semua lalu lintas masuk yang tidak diizinkan, dan policy INPUT tetap DROP. Buktikan nc dari Unit-00 ke Casper port 5000 berhasil dan apt-get update di Casper berhasil.
+
+### Jawaban dan Penjelasan
+
+#### 1. Identifikasi Masalah
+
+Setelah `break_fw.sh` dijalankan di Magi-Casper, akses internet dan TCP 5000 terganggu, sedangkan ping menuju Casper tetap ditolak sesuai tujuan hardening. Pemeriksaan difokuskan pada rule firewall.
+
+```bash
+iptables -S
+iptables -L -n -v --line-numbers
+```
+
+Output setelah sabotase:
+
+```text
+-P INPUT DROP
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+-A INPUT -i lo -j ACCEPT
+-A INPUT -p icmp -j DROP
+-A OUTPUT -p udp -m udp --dport 53 -j DROP
+```
+
+Dari output tersebut, ditemukan:
+
+* DROP seluruh ICMP memblokir balasan ping.
+* DROP UDP port 53 pada OUTPUT menghambat DNS.
+* Tidak ada rule `ESTABLISHED,RELATED` untuk menerima paket balasan.
+* Tidak ada rule ACCEPT untuk TCP port 5000.
+
+Policy INPUT DROP tetap dipertahankan karena merupakan tujuan hardening.
+
+#### 2. Konfigurasi Perbaikan pada Magi-Casper
+
+```bash
+#!/bin/sh
+
+iptables -D INPUT -p icmp -j DROP 2>/dev/null || true
+iptables -D OUTPUT -p udp --dport 53 -j DROP 2>/dev/null || true
+
+iptables -C INPUT -i lo -j ACCEPT 2>/dev/null || \
+iptables -I INPUT 1 -i lo -j ACCEPT
+
+iptables -C INPUT -m conntrack \
+--ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+iptables -I INPUT 1 -m conntrack \
+--ctstate ESTABLISHED,RELATED -j ACCEPT
+
+iptables -C INPUT -p icmp \
+--icmp-type echo-request -j DROP 2>/dev/null || \
+iptables -A INPUT -p icmp \
+--icmp-type echo-request -j DROP
+
+iptables -C INPUT -p tcp --dport 5000 -j ACCEPT 2>/dev/null || \
+iptables -A INPUT -p tcp --dport 5000 -j ACCEPT
+
+iptables -P INPUT DROP
+```
+
+Script lengkap: [`perquest-scripts/soal_12/magi-casper.sh`](perquest-scripts/soal_12/magi-casper.sh).
+
+Rule DROP seluruh ICMP diganti dengan DROP khusus echo-request. Rule DNS pada OUTPUT dihapus sehingga permintaan DNS kembali mengikuti policy OUTPUT ACCEPT. Rule `ESTABLISHED,RELATED` mengizinkan paket balasan dari koneksi yang sudah ada serta lalu lintas terkait. Koneksi TCP baru ke port 5000 diizinkan secara eksplisit, sedangkan trafik masuk lain yang tidak cocok dengan rule tetap dibuang oleh policy INPUT DROP.
+
+Script disimpan sebagai `/root/soal_12.sh`. Listener TCP 5000 diaktifkan terpisah sesuai konfigurasi layanan soal 7.
+
+### Verifikasi
+
+#### 1. Verifikasi Firewall dan Akses Internet Casper
+
+**Magi-Casper**
+
+```bash
+iptables -S
+ping -c 4 8.8.8.8
+apt-get update
+echo $?
+```
+
+#### 2. Pengujian TCP 5000 dari Unit-00
+
+**Unit-00**
+
+```bash
+timeout 5 nc -zv -w 3 192.234.4.58 5000
+echo $?
+```
+
+#### 3. Pengujian Ping Lilith ke Casper
+
+**Lilith**
+
+```bash
+ping -c 4 192.234.4.58
+```
+
+---
+
+## Soal 13
+
+**Brankas Balthasar:** Balthasar menyimpan seluruh data Geofront, tapi terlalu banyak yang bisa mengetuk pintunya, termasuk tetangga satu switch. Hanya Casper dan semua Pilot yang boleh menyambung ke TCP 5000 dan 5001. Node lain, termasuk yang satu switch, harus langsung ditolak di kedua port itu, bukan dibiarkan menggantung sampai timeout. Lalu lintas lain tidak boleh terganggu. Balthasar tetap harus bisa ping 8.8.8.8 dan menerima balasannya. Buktikan nc ke port 5000 dan 5001: Unit-01 berhasil, Lilith dan Melchior ditolak seketika.
+
+### Jawaban dan Penjelasan
+
+#### 1. Penentuan Whitelist
+
+Pembatasan diterapkan pada Magi-Balthasar (`192.234.4.59`) agar juga berlaku pada perangkat yang berada dalam satu switch. Alamat IP perangkat yang diizinkan diperiksa melalui `ip -br -4 addr` pada masing-masing node.
+
+| Node | Alamat IP |
+|---|---|
+| Magi-Casper | 192.234.4.58 |
+| Unit-01 | 192.234.4.66 |
+| Unit-02 | 192.234.4.67 |
+| Unit-00 | 192.234.4.68 |
+| Sachiel | 192.234.3.130 |
+
+#### 2. Konfigurasi Firewall pada Magi-Balthasar
+
+```bash
+#!/bin/sh
+
+iptables -D INPUT -p tcp -m multiport \
+--dports 5000,5001 -j REJECT \
+--reject-with tcp-reset 2>/dev/null || true
+
+for IP in 192.234.4.58 192.234.4.66 192.234.4.67 192.234.4.68 192.234.3.130
+do
+    iptables -C INPUT -s "$IP" \
+    -p tcp -m multiport \
+    --dports 5000,5001 -j ACCEPT 2>/dev/null || \
+    iptables -A INPUT -s "$IP" \
+    -p tcp -m multiport \
+    --dports 5000,5001 -j ACCEPT
+done
+
+iptables -A INPUT -p tcp -m multiport \
+--dports 5000,5001 -j REJECT \
+--reject-with tcp-reset
+```
+
+Script lengkap: [`perquest-scripts/soal_13/magi-balthasar.sh`](perquest-scripts/soal_13/magi-balthasar.sh).
+
+Rule ACCEPT untuk kelima alamat diletakkan sebelum rule REJECT. Match `multiport` digunakan untuk mencakup port 5000 dan 5001 dalam satu rule. Untuk sumber lain, target `REJECT --reject-with tcp-reset` mengirimkan TCP reset sehingga koneksi ditolak tanpa menunggu timeout.
+
+Policy INPUT tetap ACCEPT dan rule hanya mencocokkan TCP dengan port tujuan 5000 atau 5001. Dengan demikian, ICMP dan trafik lain tidak terkena pembatasan tersebut.
+
+Script disimpan sebagai `/root/soal_13.sh`. Listener untuk port 5000 dan 5001 diaktifkan secara terpisah.
+
+### Verifikasi
+
+#### 1. Verifikasi Firewall dan Listener Balthasar
+
+**Magi-Balthasar**
+
+```bash
+iptables -L INPUT -n -v --line-numbers
+ss -lntp
+```
+
+#### 2. Pengujian TCP 5000 dan 5001
+
+**Unit-01, Lilith, dan Magi-Melchior (masing-masing node)**
+
+```bash
+time nc -zv -w 3 192.234.4.59 5000
+echo $?
+time nc -zv -w 3 192.234.4.59 5001
+echo $?
+```
+
+#### 3. Pengujian Ping Internet Balthasar
+
+**Magi-Balthasar**
+
+```bash
+ping -c 4 8.8.8.8
+```
+
+---
+
+## Soal 14
+
+**Jam kunjungan sang pinguin:** Pen-Pen, pinguin Misato, menyimpan sesuatu yang bikin banyak orang penasaran. Ia hanya boleh dihubungi sesuai jadwal di bawah. Jadwal berlaku untuk ping dan TCP 80 ke Pen-Pen, dari mana pun asalnya. Jam komputer tidak boleh diubah.
+
+| Kelompok | Jadwal | Keterangan |
+|---|---|---|
+| Pilot | 08.00 sampai 16.00 WIB | Hanya Senin sampai Jumat |
+| Staf Geofront | 17.00 sampai 23.00 WIB | Setiap hari |
+| Terduga Dummy System | Tidak pernah | Selalu ditolak |
+| Lainnya | Bebas | Tanpa batasan |
+
+Simpan jadwal sebagai variabel di awal script Pen-Pen, bernama PILOT_START, PILOT_STOP, PILOT_DAYS, STAF_START, dan STAF_STOP. Untuk uji, ubah variabel itu sampai jadwalnya cocok dengan jam sekarang, lalu sampai tidak cocok. Ingat, iptables membaca jam UTC, 7 jam lebih lambat dari WIB. Tunjukkan hasil ping dari Unit-01, Lilith, dan Spy pada kedua kondisi.
+
+### Jawaban dan Penjelasan
+
+#### 1. Pembagian Kelompok dan Konversi Jadwal
+
+Firewall dipasang pada Pen-Pen (`192.234.3.195`). Alamat masing-masing node diperiksa dengan `ip -br -4 addr`, kemudian dikelompokkan berdasarkan glosarium soal.
+
+| Kelompok | Node | Alamat IP |
+|---|---|---|
+| Pilot | Unit-01 | 192.234.4.66 |
+| Pilot | Unit-02 | 192.234.4.67 |
+| Pilot | Unit-00 | 192.234.4.68 |
+| Pilot | Sachiel | 192.234.3.130 |
+| Staf Geofront | Lilith | 192.234.4.74 |
+| Staf Geofront | Adam | 192.234.4.75 |
+| Terduga Dummy System | Dummy-Plug | 192.234.4.51 |
+| Terduga Dummy System | Entry-Plug | 192.234.4.50 |
+| Terduga Dummy System | Spy | 192.234.4.102 |
+
+Waktu container diperiksa dengan `date` dan `date -u`. Karena iptables menggunakan UTC, jadwal WIB dikurangi tujuh jam. Kedua rentang jadwal tetap berada pada hari yang sama sehingga hari Senin sampai Jumat tidak perlu digeser.
+
+| Kelompok | Jadwal WIB | Jadwal UTC |
+|---|---|---|
+| Pilot | 08.00–16.00 | 01.00–09.00, Senin–Jumat |
+| Staf Geofront | 17.00–23.00 | 10.00–16.00, setiap hari |
+
+#### 2. Konfigurasi Firewall pada Pen-Pen
+
+```bash
+#!/bin/sh
+set -e
+
+# Jadwal UTC (WIB - 7 jam)
+PILOT_START="${PILOT_START:-01:00}"
+PILOT_STOP="${PILOT_STOP:-09:00}"
+PILOT_DAYS="${PILOT_DAYS:-Mon,Tue,Wed,Thu,Fri}"
+
+STAF_START="${STAF_START:-10:00}"
+STAF_STOP="${STAF_STOP:-16:00}"
+
+PILOT_IP="192.234.4.66 192.234.4.67 192.234.4.68 192.234.3.130"
+STAF_IP="192.234.4.74 192.234.4.75"
+DUMMY_IP="192.234.4.51 192.234.4.50 192.234.4.102"
+
+# Membuat chain khusus
+iptables -N PENPEN_TIME 2>/dev/null || true
+iptables -F PENPEN_TIME
+
+# Dummy System
+for IP in $DUMMY_IP; do
+    iptables -A PENPEN_TIME -s "$IP" -j DROP
+done
+
+# Jadwal Pilot
+for IP in $PILOT_IP; do
+    iptables -A PENPEN_TIME -s "$IP" \
+        -m time --timestart "$PILOT_START" \
+        --timestop "$PILOT_STOP" \
+        --weekdays "$PILOT_DAYS" -j ACCEPT
+
+    iptables -A PENPEN_TIME -s "$IP" -j DROP
+done
+
+# Jadwal Staf Geofront
+for IP in $STAF_IP; do
+    iptables -A PENPEN_TIME -s "$IP" \
+        -m time --timestart "$STAF_START" \
+        --timestop "$STAF_STOP" -j ACCEPT
+
+    iptables -A PENPEN_TIME -s "$IP" -j DROP
+done
+
+# Node lainnya
+iptables -A PENPEN_TIME -j ACCEPT
+
+# Pembatasan ping
+iptables -C INPUT -p icmp --icmp-type echo-request \
+-j PENPEN_TIME 2>/dev/null || \
+iptables -I INPUT 1 -p icmp --icmp-type echo-request \
+-j PENPEN_TIME
+
+# Pembatasan TCP 80
+iptables -C INPUT -p tcp --dport 80 \
+-j PENPEN_TIME 2>/dev/null || \
+iptables -I INPUT 1 -p tcp --dport 80 \
+-j PENPEN_TIME
+```
+
+Script lengkap: [`perquest-scripts/soal_14/pen-pen.sh`](perquest-scripts/soal_14/pen-pen.sh).
+
+Chain khusus `PENPEN_TIME` digunakan untuk menempatkan seluruh aturan jadwal. Hanya paket ICMP echo-request dan TCP dengan port tujuan 80 yang diarahkan dari INPUT ke chain tersebut.
+
+Node Dummy System langsung terkena DROP. Untuk Pilot dan Staf, rule ACCEPT dengan match `time` diletakkan sebelum rule DROP untuk IP yang sama. Artinya, apabila waktu tidak cocok, paket akan jatuh pada DROP berikutnya. Node yang tidak termasuk ketiga kelompok tersebut mencapai rule ACCEPT terakhir.
+
+Variabel jadwal menggunakan nilai default UTC dan dapat ditimpa melalui environment saat pengujian, tanpa perlu mengubah jam sistem atau mengedit file. Chain dikosongkan sebelum diisi kembali agar rule di dalamnya tidak bertambah setiap kali script dijalankan. Rule pengarah pada INPUT diperiksa dengan `iptables -C` sebelum ditambahkan.
+
+Script disimpan sebagai `/root/soal_14.sh`. Listener TCP port 80 dibuat terpisah pada soal 8 dan diaktifkan kembali bila berhenti.
+
+#### 3. Penyesuaian Jadwal untuk Pengujian
+
+Jadwal sementara dibuat mencakup seluruh hari menggunakan variabel berikut agar Pilot dan Staf dapat diuji pada waktu yang sama:
+
+```bash
+PILOT_START=00:00 PILOT_STOP=23:59:59 \
+PILOT_DAYS=Mon,Tue,Wed,Thu,Fri,Sat,Sun \
+STAF_START=00:00 STAF_STOP=23:59:59 \
+sh /root/soal_14.sh
+```
+
+Untuk kondisi jadwal tidak cocok, rentang diubah ke 00.00–00.01 UTC, di luar waktu pengujian saat itu:
+
+```bash
+PILOT_START=00:00 PILOT_STOP=00:01 \
+STAF_START=00:00 STAF_STOP=00:01 \
+sh /root/soal_14.sh
+```
+
+Setelah pengujian, `sh /root/soal_14.sh` dijalankan tanpa override untuk mengembalikan jadwal asli.
+
+### Verifikasi
+
+#### 1. Verifikasi Firewall dan Listener Pen-Pen
+
+**Pen-Pen**
+
+```bash
+iptables -L PENPEN_TIME -n -v --line-numbers
+ss -lntp
+date -u
+```
+
+#### 2. Pengujian Ketika Jadwal Cocok
+
+**Pen-Pen**
+
+```bash
+PILOT_START=00:00 PILOT_STOP=23:59:59 \
+PILOT_DAYS=Mon,Tue,Wed,Thu,Fri,Sat,Sun \
+STAF_START=00:00 STAF_STOP=23:59:59 \
+sh /root/soal_14.sh
+```
+
+**Unit-01, Lilith, dan Spy (masing-masing node)**
+
+```bash
+ping -c 4 192.234.3.195
+timeout 5 nc -zv -w 3 192.234.3.195 80
+echo $?
+```
+
+#### 3. Pengujian Ketika Jadwal Tidak Cocok
+
+**Pen-Pen**
+
+```bash
+PILOT_START=00:00 PILOT_STOP=00:01 \
+STAF_START=00:00 STAF_STOP=00:01 \
+sh /root/soal_14.sh
+date -u
+```
+
+**Unit-01, Lilith, dan Spy (masing-masing node)**
+
+```bash
+ping -c 4 192.234.3.195
+timeout 5 nc -zv -w 3 192.234.3.195 80
+echo $?
+```
+
+#### 4. Pengembalian Jadwal Asli
+
+**Pen-Pen**
+
+```bash
+sh /root/soal_14.sh
+iptables -S
+```
+
+---
+
 ## Soal 15
 **Banjir ping di pusat komando:** Instrumentality makin dekat, dan semua orang berebut mem-ping Tokyo3-Core. Banjir ping bisa melumpuhkannya. Batasi Tokyo3-Core agar hanya menjawab maksimal 5 ping per detik, dan buang kelebihannya. Aturan ini tidak boleh mengganggu ping di bawah batas. Aturan ini juga tidak boleh membatasi ping yang dikirim Tokyo3-Core sendiri. Pastikan rule benar-benar mengenai paket yang dituju. Periksa urutan rule dan jenis paketnya. Buktikan ping rapat dari Lilith, misalnya `ping -i 0.1 -c50`, sebagian hilang, dan tunjukkan counter rule pembuangan naik. Buktikan ping biasa semuanya berhasil, dengan jeda minimal 3 detik di antaranya.
 
