@@ -1587,6 +1587,18 @@ apt-get update
 echo $?
 ```
 
+Casper mempertahankan policy INPUT DROP dan mendengarkan pada TCP 5000.
+
+![casper firewall](images/soal_12/casper-firewall.png)
+
+Casper menerima empat balasan ping dari 8.8.8.8.
+
+![casper ping](images/soal_12/casper-ping.png)
+
+APT berhasil menghubungi repositori Debian, tetapi verifikasi tanda tangan OpenPGP untuk trixie-security gagal. Perintah apt-get update berakhir dengan kode 100.
+
+![casper apt](images/soal_12/casper-apt.png)
+
 #### 2. Pengujian TCP 5000 dari Unit-00
 
 **Unit-00**
@@ -1596,6 +1608,10 @@ timeout 5 nc -zv -w 3 192.234.4.58 5000
 echo $?
 ```
 
+Unit-00 berhasil terhubung ke TCP 5000 Casper dengan kode keluar 0.
+
+![unit 00 nc](images/soal_12/unit-00-nc.png)
+
 #### 3. Pengujian Ping Lilith ke Casper
 
 **Lilith**
@@ -1603,6 +1619,10 @@ echo $?
 ```bash
 ping -c 4 192.234.4.58
 ```
+
+Keempat ping Lilith ke Casper tidak mendapat balasan, sesuai aturan DROP untuk echo-request.
+
+![lilith ping](images/soal_12/lilith-ping.png)
 
 ---
 
@@ -1667,6 +1687,10 @@ iptables -L INPUT -n -v --line-numbers
 ss -lntp
 ```
 
+Balthasar mendengarkan pada port 5000 dan 5001. Aturan ACCEPT untuk lima alamat yang diizinkan berada sebelum REJECT dengan TCP reset.
+
+![balthasar firewall](images/soal_13/balthasar-firewall.png)
+
 #### 2. Pengujian TCP 5000 dan 5001
 
 **Unit-01, Lilith, dan Magi-Melchior (masing-masing node)**
@@ -1678,6 +1702,18 @@ time nc -zv -w 3 192.234.4.59 5001
 echo $?
 ```
 
+Unit-01 berhasil terhubung ke kedua port dengan kode keluar 0.
+
+![unit 01 nc](images/soal_13/unit-01-nc.png)
+
+Lilith menerima Connection refused pada kedua port dalam 2 hingga 3 ms.
+
+![lilith nc](images/soal_13/lilith-nc.png)
+
+Magi-Melchior juga langsung menerima Connection refused pada kedua port meskipun berada pada switch yang sama.
+
+![melchior nc](images/soal_13/melchior-nc.png)
+
 #### 3. Pengujian Ping Internet Balthasar
 
 **Magi-Balthasar**
@@ -1685,6 +1721,10 @@ echo $?
 ```bash
 ping -c 4 8.8.8.8
 ```
+
+Balthasar menerima 4 dari 4 balasan ping dari 8.8.8.8.
+
+![balthasar ping](images/soal_13/balthasar-ping.png)
 
 ---
 
@@ -1831,6 +1871,10 @@ ss -lntp
 date -u
 ```
 
+Pen-Pen mendengarkan pada TCP 80. Chain PENPEN_TIME memuat jadwal Pilot dan Staf dalam UTC serta aturan DROP untuk Spy.
+
+![pen pen firewall](images/soal_14/pen-pen-firewall.png)
+
 #### 2. Pengujian Ketika Jadwal Cocok
 
 **Pen-Pen**
@@ -1850,6 +1894,18 @@ timeout 5 nc -zv -w 3 192.234.3.195 80
 echo $?
 ```
 
+Saat jadwal uji terbuka, Unit-01 mendapat empat balasan ping dan berhasil terhubung ke TCP 80.
+
+![unit 01 allowed](images/soal_14/unit-01-allowed.png)
+
+Lilith juga mendapat empat balasan ping dan berhasil terhubung ke TCP 80.
+
+![lilith allowed](images/soal_14/lilith-allowed.png)
+
+Spy tetap diblokir. Keempat ping tidak mendapat balasan dan koneksi TCP 80 mengalami timeout.
+
+![spy allowed](images/soal_14/spy-allowed.png)
+
 #### 3. Pengujian Ketika Jadwal Tidak Cocok
 
 **Pen-Pen**
@@ -1861,6 +1917,10 @@ sh /root/soal_14.sh
 date -u
 ```
 
+Pen-Pen menunjukkan waktu uji 08.25 UTC, di luar rentang 00.00 hingga 00.01 UTC yang dipasang untuk Pilot dan Staf.
+
+![pen pen denied schedule](images/soal_14/pen-pen-denied-schedule.png)
+
 **Unit-01, Lilith, dan Spy (masing-masing node)**
 
 ```bash
@@ -1868,6 +1928,18 @@ ping -c 4 192.234.3.195
 timeout 5 nc -zv -w 3 192.234.3.195 80
 echo $?
 ```
+
+Di luar jadwal, Unit-01 kehilangan keempat paket ping dan koneksi TCP 80 mengalami timeout.
+
+![unit 01 denied](images/soal_14/unit-01-denied.png)
+
+Di luar jadwal, Lilith juga kehilangan keempat paket ping dan koneksi TCP 80 mengalami timeout.
+
+![lilith denied](images/soal_14/lilith-denied.png)
+
+Spy tetap kehilangan keempat paket ping dan koneksi TCP 80 mengalami timeout.
+
+![spy denied](images/soal_14/spy-denied.png)
 
 #### 4. Pengembalian Jadwal Asli
 
@@ -1877,6 +1949,10 @@ echo $?
 sh /root/soal_14.sh
 iptables -S
 ```
+
+Setelah pengujian, jadwal kembali ke 01.00 hingga 09.00 UTC pada hari kerja untuk Pilot dan 10.00 hingga 16.00 UTC setiap hari untuk Staf.
+
+![pen pen final](images/soal_14/pen-pen-final.png)
 
 ---
 
