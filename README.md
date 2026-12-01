@@ -1302,6 +1302,10 @@ ip rule show
 sysctl net.ipv4.ip_forward
 ```
 
+Shigeru memakai Gendou (`192.234.4.165`) sebagai gateway default melalui `eth0`. Nilai `net.ipv4.ip_forward = 1` dan daftar `ip rule` hanya memuat aturan bawaan.
+
+![Rute default Shigeru melalui 192.234.4.165 di eth0 dan IP forwarding aktif](images/soal_9/shigeru-routing.png)
+
 #### 2. Pengujian Ping Lilith ke Armisael
 
 **Lilith**
@@ -1309,6 +1313,10 @@ sysctl net.ipv4.ip_forward
 ```bash
 ping -c 4 192.234.4.83
 ```
+
+Armisael membalas keempat paket dari Lilith (0% packet loss).
+
+![Lilith menerima empat balasan ping dari Armisael](images/soal_9/lilith-ping-armisael.png)
 
 ---
 
@@ -1385,12 +1393,20 @@ Kedua script disimpan sebagai `/root/soal_10.sh` pada node masing-masing.
 iptables -t nat -S
 ```
 
+Di Misato, `iptables -t nat -S` hanya menampilkan policy bawaan. Paket dari Cage diteruskan dengan alamat sumber aslinya.
+
+![Tabel NAT Misato hanya memuat policy bawaan](images/soal_10/misato-nat.png)
+
 **Gendou**
 
 ```bash
 iptables -t nat -S
 iptables -t nat -L POSTROUTING -n -v
 ```
+
+Gendou memiliki aturan `MASQUERADE` untuk sumber `192.234.0.0/16` yang keluar melalui `eth0`. Saat tangkapan ini diambil, counter aturan menunjukkan 0 paket.
+
+![Aturan MASQUERADE Gendou untuk 192.234.0.0/16 melalui eth0](images/soal_10/gendo-nat.png)
 
 #### 2. Pengujian Ping Unit-01 ke Internet
 
@@ -1399,6 +1415,10 @@ iptables -t nat -L POSTROUTING -n -v
 ```bash
 ping -c 4 8.8.8.8
 ```
+
+Unit-01 menerima 4 dari 4 balasan dari `8.8.8.8` (0% packet loss).
+
+![Unit-01 menerima empat balasan dari 8.8.8.8](images/soal_10/unit-01-ping.png)
 
 ---
 
@@ -1440,6 +1460,10 @@ iptables -S
 ss -lntp
 ```
 
+![Casper memblokir ICMP echo-request dan menerima empat balasan ping dari Balthasar](images/soal_11/casper-firewall.png)
+
+![Netcat mendengarkan pada port TCP 5000 di Casper](images/soal_11/casper-listener.png)
+
 #### 2. Pengujian Ping ke Magi-Casper
 
 **Magi-Balthasar dan Lilith**
@@ -1447,6 +1471,12 @@ ss -lntp
 ```bash
 ping -c 4 192.234.4.58
 ```
+
+Balthasar (satu switch) dan Lilith (lintas subnet) masing-masing mengirim empat echo-request ke Casper. Keduanya menerima nol balasan, sesuai aturan DROP di Casper.
+
+![Balthasar mengirim empat ping ke Casper dan menerima nol balasan](images/soal_11/balthasar-ping.png)
+
+![Lilith mengirim empat ping ke Casper dan menerima nol balasan](images/soal_11/lilith-ping.png)
 
 #### 3. Pengujian Ping dari Magi-Casper
 
@@ -1457,6 +1487,10 @@ ping -c 4 192.234.4.59
 ping -c 4 192.234.4.74
 ```
 
+Dari arah sebaliknya, Casper menerima 4 dari 4 balasan dari masing-masing tujuan. Hasil ke Balthasar terlihat pada tangkapan firewall di atas, sedangkan hasil ke Lilith terlihat di bawah.
+
+![Casper menerima empat balasan ping dari Lilith](images/soal_11/casper-ping-lilith.png)
+
 #### 4. Pengujian TCP Port 5000
 
 **Lilith**
@@ -1465,6 +1499,10 @@ ping -c 4 192.234.4.74
 timeout 5 nc -zv -w 3 192.234.4.58 5000
 echo $?
 ```
+
+Lilith berhasil membuka koneksi ke TCP 5000 Casper. Perintah `nc` mengembalikan kode keluar 0.
+
+![Koneksi TCP dari Lilith ke Casper port 5000 berhasil dengan exit code 0](images/soal_11/lilith-nc.png)
 
 ---
 
